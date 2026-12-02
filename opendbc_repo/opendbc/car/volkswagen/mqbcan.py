@@ -96,8 +96,8 @@ def create_acc_accel_control(packer, bus, acc_type, acc_enabled, accel, acc_cont
     "ACC_Status_ACC": acc_control,
     "ACC_StartStopp_Info": acc_enabled,
     "ACC_Sollbeschleunigung_02": accel if acc_enabled else 3.01,
-    "ACC_zul_Regelabw_unten": 0.2,  # TODO: dynamic adjustment of comfort-band
-    "ACC_zul_Regelabw_oben": 0.2,  # TODO: dynamic adjustment of comfort-band
+    "ACC_zul_Regelabw_unten": 0.0 if (not acc_enabled or stopping) else round(max(0.0, min(0.2, accel + 0.2)), 2),
+    "ACC_zul_Regelabw_oben": 0.0 if (not acc_enabled or stopping) else 0.2,
     "ACC_neg_Sollbeschl_Grad_02": 4.0 if acc_enabled else 0,  # TODO: dynamic adjustment of jerk limits
     "ACC_pos_Sollbeschl_Grad_02": 4.0 if acc_enabled else 0,  # TODO: dynamic adjustment of jerk limits
     "ACC_Anfahren": starting,
@@ -105,12 +105,14 @@ def create_acc_accel_control(packer, bus, acc_type, acc_enabled, accel, acc_cont
   }
   commands.append(packer.make_can_msg("ACC_06", bus, acc_06_values))
 
-  if starting:
+  if not acc_enabled:
+    acc_hold_type = 0
+  elif starting:
     acc_hold_type = 4  # hold release / startup
   elif esp_hold:
-    acc_hold_type = 3  # hold standby
+    acc_hold_type = 1  # active hold once ESP confirms standstill
   elif stopping:
-    acc_hold_type = 1  # hold request
+    acc_hold_type = 3  # hold standby while braking to a stop
   else:
     acc_hold_type = 0
 
