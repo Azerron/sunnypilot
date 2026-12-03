@@ -55,6 +55,7 @@ class CarController(CarControllerBase):
     self.apply_curvature_last = 0.
     self.steering_power_last = 0
     self.accel_last = 0.
+    self.mqb_stopping = False
     self.lead_distance_bars_last = None
     self.distance_bar_frame = 0
     self.gra_acc_counter_last = None
@@ -144,10 +145,28 @@ class CarController(CarControllerBase):
                                                            CS.out.vEgoRaw * CV.MS_TO_KPH, CS.travel_assist_available))
 
         else:
-          stopping = actuators.longControlState == LongCtrlState.stopping
           acc_control = self.CCS.acc_control_value(CS.out.cruiseState.available, CS.out.accFaulted, CC.longActive)
           accel = float(np.clip(actuators.accel, self.CCP.ACCEL_MIN, self.CCP.ACCEL_MAX) if CC.longActive else 0)
-          starting = actuators.longControlState == LongCtrlState.pid and (CS.esp_hold_confirmation or CS.out.vEgo < 0.25)
+
+          if not CC.longActive:
+            self.mqb_stopping = False
+          elif actuators.longControlState == LongCtrlState.stopping:
+            self.mqb_stopping = True
+          elif self.CP.flags & (VolkswagenFlags.PQ | VolkswagenFlags.MLB):
+            self.mqb_stopping = False
+          elif self.mqb_stopping:
+            # Stay latched through VW ESP's ~0.6s handover brake dip until hold latches or planner resumes
+            if (CS.esp_hold_confirmation and actuators.longControlState == LongCtrlState.pid) or accel >= 0.05 or CS.out.vEgo >= 1.5:
+              self.mqb_stopping = False
+          elif CS.out.vEgo < 1.15 and accel < -0.25:
+            # Mirror stock MQB radar: assert ACC_Anhalten early (~4.1 km/h) when actively braking to a stop
+            self.mqb_stopping = True
+
+          stopping = self.mqb_stopping
+          if stopping and CC.longActive and not CS.esp_hold_confirmation:
+            accel = min(accel, self.CP.stopAccel)
+          starting = (actuators.longControlState == LongCtrlState.pid and not stopping and
+                      (CS.esp_hold_confirmation or CS.out.vEgo < 0.25))
           can_sends.extend(self.CCS.create_acc_accel_control(self.packer_pt, self.CAN.pt, CS.acc_type, CC.longActive, accel,
                                                              acc_control, stopping, starting, CS.esp_hold_confirmation))
 
