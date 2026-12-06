@@ -3,7 +3,7 @@ from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 
-PLAN_GATE = [-0.5, 1.0]  # m/s the plan runs ahead of holding the current speed: no boost at 0.5 behind, full boost at 1 ahead
+PLAN_GATE = [-1.0, 0.2]  # m/s the plan runs ahead of holding current speed: no boost at -1.0 behind, full boost at +0.2 ahead
 
 
 def get_accel_boost(personality=log.LongitudinalPersonality.standard):
@@ -11,9 +11,9 @@ def get_accel_boost(personality=log.LongitudinalPersonality.standard):
   if personality==log.LongitudinalPersonality.relaxed:
     return 0.0, 0.0
   elif personality==log.LongitudinalPersonality.standard:
-    return 0.15, 0.1
+    return 0.5, 0.15
   elif personality==log.LongitudinalPersonality.aggressive:
-    return 0.3, 0.2
+    return 1.1, 0.2
   else:
     raise NotImplementedError("Longitudinal personality not supported")
 
@@ -33,7 +33,12 @@ class AccelBoost:
     # m/s the plan's average speed over the next 10 s (distance / time) runs ahead of the current speed
     plan_ahead = pos.x[-1] / pos.t[-1] - max(sm['carState'].vEgo, 1.0) if len(pos.x) else PLAN_GATE[0]
     self.plan_ahead_filter.update(plan_ahead)
-    gate = np.interp(self.plan_ahead_filter.x, PLAN_GATE, [0.0, 1.0]) if curve_offset == 0.0 else 0.0  # clear road ahead, none while slowing for a curve
+    braking_or_stopped = (
+      sm['modelV2'].action.shouldStop
+      or output_a_target_e2e < -0.20
+      or (sm['carState'].standstill and output_a_target_e2e <= 0.10)
+    )
+    gate = np.interp(self.plan_ahead_filter.x, PLAN_GATE, [0.0, 1.0]) if (curve_offset == 0.0 and not braking_or_stopped) else 0.0
     self.bias_filter.x = min(self.bias_filter.x, bias * gate)  # drop at once when a slowdown shows up in the plan
     self.bias_filter.update(bias * gate)  # come back slowly once it clears
 
