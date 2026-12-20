@@ -20,7 +20,25 @@ from openpilot.sunnypilot.selfdrive.controls.lib.nnlc.helpers import MOCK_MODEL_
 from openpilot.sunnypilot.selfdrive.controls.lib.nnlc.model import NNTorqueModel
 
 LOW_SPEED_X = [0, 10, 20, 30]
-LOW_SPEED_Y = [12, 3, 1, 0]
+LOW_SPEED_Y = [7.5, 3, 1, 0]
+
+ROLL_FADE_SPEED_BP = [0.5, 2.5]
+ROLL_FADE_SPEED_V = [0.0, 1.0]
+CENTER_CHATTER_SPEED_BP = [0.0, 5.0, 10.0]
+CENTER_CHATTER_DEADZONE_V = [0.12, 0.12, 0.0]
+CENTER_CHATTER_LAT_ACCEL_BP = [0.0, 0.18, 0.35]
+CENTER_CHATTER_LAT_ACCEL_V = [1.0, 1.0, 0.0]
+LOW_SPEED_FRICTION_CUTOFF_HZ = 1.2
+LOW_SPEED_FILTER_SPEED_BP = [4.0, 6.0]
+LOW_SPEED_FILTER_BLEND_V = [1.0, 0.0]
+
+
+def soft_deadzone(value: float, deadzone: float) -> float:
+  if deadzone <= 0.0:
+    return value
+  if abs(value) <= deadzone:
+    return 0.0
+  return math.copysign(abs(value) - deadzone, value)
 
 
 # At a given roll, if pitch magnitude increases, the
@@ -46,6 +64,7 @@ class NeuralNetworkLateralControl(LatControlTorqueJerkAware):
     self.model = NNTorqueModel(model_path) if self.has_nn_model else None
 
     self.pitch = FirstOrderFilter(0.0, 0.5, 0.01)
+    self.low_speed_friction_filter = FirstOrderFilter(0.0, 1.0 / (2 * math.pi * LOW_SPEED_FRICTION_CUTOFF_HZ), 0.01)
     self.pitch_last = 0.0
 
     # setup future time offsets
@@ -98,11 +117,13 @@ class NeuralNetworkLateralControl(LatControlTorqueJerkAware):
     self._measurement = self._actual_lateral_accel + low_speed_factor * self._actual_curvature
 
     # update past data
+    roll_fade = float(np.interp(max(CS.vEgo, 0.0), ROLL_FADE_SPEED_BP, ROLL_FADE_SPEED_V))
     roll = params.roll
     if calibrated_pose is not None:
       pitch = self.pitch.update(calibrated_pose.orientation.pitch)
       roll = roll_pitch_adjust(roll, pitch)
       self.pitch_last = pitch
+    roll *= roll_fade
     self.roll_deque.append(roll)
     self.lateral_accel_desired_deque.append(self._desired_lateral_accel)
 
@@ -110,17 +131,22 @@ class NeuralNetworkLateralControl(LatControlTorqueJerkAware):
     # adjust future times to account for longitudinal acceleration
     adjusted_future_times = [t + 0.5 * CS.aEgo * (t / max(CS.vEgo, 1.0)) for t in self.nn_future_times]
     past_rolls = [self.roll_deque[min(len(self.roll_deque) - 1, i)] for i in self.history_frame_offsets]
-    future_rolls = [roll_pitch_adjust(np.interp(t, ModelConstants.T_IDXS, self.model_v2.orientation.x) + roll,
-                                      np.interp(t, ModelConstants.T_IDXS, self.model_v2.orientation.y) + self.pitch_last) for t in
+    future_rolls = [roll_fade * roll_pitch_adjust(np.interp(t, ModelConstants.T_IDXS, self.model_v2.orientation.x) + roll,
+                                                  np.interp(t, ModelConstants.T_IDXS, self.model_v2.orientation.y) + self.pitch_last) for t in
                     adjusted_future_times]
     past_lateral_accels_desired = [self.lateral_accel_desired_deque[min(len(self.lateral_accel_desired_deque) - 1, i)]
                                    for i in self.history_frame_offsets]
     future_planned_lateral_accels = [np.interp(t, ModelConstants.T_IDXS, self.model_v2.acceleration.y) for t in
                                      adjusted_future_times]
 
+    center_weight = float(np.interp(abs(self._desired_lateral_accel), CENTER_CHATTER_LAT_ACCEL_BP, CENTER_CHATTER_LAT_ACCEL_V))
+    chatter_deadzone = float(np.interp(max(CS.vEgo, 0.0), CENTER_CHATTER_SPEED_BP, CENTER_CHATTER_DEADZONE_V)) * center_weight
+    effective_setpoint = self._measurement + soft_deadzone(self._setpoint - self._measurement, chatter_deadzone)
+    effective_jerk_setpoint = self.lateral_jerk_measurement + soft_deadzone(self.lateral_jerk_setpoint - self.lateral_jerk_measurement, chatter_deadzone)
+
     # compute NNFF error response
-    nnff_setpoint_input = [CS.vEgo, self._setpoint, self.lateral_jerk_setpoint, roll] \
-                          + [self._setpoint] * self.past_future_len \
+    nnff_setpoint_input = [CS.vEgo, effective_setpoint, effective_jerk_setpoint, roll] \
+                          + [effective_setpoint] * self.past_future_len \
                           + past_rolls + future_rolls
     # past lateral accel error shouldn't count, so use past desired like the setpoint input
     nnff_measurement_input = [CS.vEgo, self._measurement, self.lateral_jerk_measurement, roll] \
@@ -147,7 +173,13 @@ class NeuralNetworkLateralControl(LatControlTorqueJerkAware):
         self._pid_log.error = self._pid_log.error * (1.0 - error_blend_factor) + torque_from_error * error_blend_factor
 
     # compute feedforward (same as nn setpoint output)
-    friction_input = self.update_friction_input(self._setpoint, self._measurement)
+    raw_friction_input = self.update_friction_input(self._setpoint, self._measurement)
+    deadzoned_friction = soft_deadzone(raw_friction_input, chatter_deadzone)
+    if CS.steeringPressed:
+      self.low_speed_friction_filter.x = 0.0
+    filtered_friction = self.low_speed_friction_filter.update(deadzoned_friction)
+    filter_blend = float(np.interp(max(CS.vEgo, 0.0), LOW_SPEED_FILTER_SPEED_BP, LOW_SPEED_FILTER_BLEND_V))
+    friction_input = deadzoned_friction * (1.0 - filter_blend) + filtered_friction * filter_blend
     nn_input = [CS.vEgo, self._desired_lateral_accel, friction_input, roll] \
                + past_lateral_accels_desired + future_planned_lateral_accels \
                + past_rolls + future_rolls
@@ -155,6 +187,6 @@ class NeuralNetworkLateralControl(LatControlTorqueJerkAware):
 
     # apply friction override for cars with low NN friction response
     if self.model.friction_override:
-      self._pid_log.error += get_friction(friction_input, self._lateral_accel_deadzone, FRICTION_THRESHOLD, self.torque_params)
+      self._pid_log.error += get_friction(friction_input, max(self._lateral_accel_deadzone, chatter_deadzone), FRICTION_THRESHOLD, self.torque_params)
 
     self.update_output_torque(CS)
