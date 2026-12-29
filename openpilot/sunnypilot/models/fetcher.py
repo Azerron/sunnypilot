@@ -10,7 +10,8 @@ import requests
 from requests.exceptions import (SSLError, RequestException, HTTPError)
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.sunnypilot.models.helpers import is_bundle_version_compatible
+from openpilot.sunnypilot import jetlink_adapter
+from openpilot.sunnypilot.models.helpers import REQUIRED_JSON_VERSION, is_bundle_version_compatible
 from openpilot.cereal import custom
 
 
@@ -141,6 +142,21 @@ class ModelFetcher:
     """Fetches fresh model data from remote and updates cache.
     Returns None on transport errors. Raises on 404 and other fatal HTTP errors.
     """
+    if source == "chestnut" and jetlink_adapter.lists_big_models():
+      try:
+        catalog = jetlink_adapter.big_catalog(REQUIRED_JSON_VERSION)
+        if catalog is None:
+          return None
+        json_data = {**catalog, "jetlink": True}
+        parsed = self.model_parser.parse_models(json_data)
+        if parsed:
+          self.model_caches[source].set(json_data)
+          cloudlog.debug("Successfully updated models cache for chestnut from JetLink index")
+        return parsed
+      except Exception as e:
+        cloudlog.warning(f"Failed to fetch JetLink big-model catalog: {e}")
+        return None
+
     model_url, _ = self.MODEL_SOURCES[source]
     try:
       response = requests.get(model_url, timeout=10)
@@ -175,6 +191,8 @@ class ModelFetcher:
   def _cache_matches_source(source: str, cached_data: dict) -> bool:
     bundles = cached_data.get("bundles", [])
     if source == "chestnut":
+      if bool(cached_data.get("jetlink")) != jetlink_adapter.lists_big_models():
+        return False
       return any(bundle.get("is_big") is True for bundle in bundles)
     return not any(bundle.get("is_big") is True for bundle in bundles)
 

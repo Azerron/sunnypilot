@@ -10,6 +10,7 @@ import raylib_nb as rl
 
 from openpilot.cereal import custom
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, BigDialog
+from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_selected_bundle
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl
 from openpilot.selfdrive.ui.ui_state import ui_state, device
@@ -99,8 +100,13 @@ class ModelsLayoutMici(NavScroller):
                                            description=tr("Adds a gentle nudge toward lane center on top of the model's own steering, stronger when " +
                                                           "lane lines are clear. Yields around obstacles. Not available with the Default model."))
 
+    self._jetlink_status_time = 0.0
+    self.jetlink_btn = BigButton(tr("jetlink"), value=self._jetlink_value(),
+                                 description=tr("Run big models (e.g. Springbok) on a USB-connected phone or computer. Tap to cycle off / usb / ios."))
+    self.jetlink_btn.set_click_callback(self._cycle_jetlink)
+
     self.main_items = [self.current_model_info, self.select_model_btn, self.cancel_download_btn, self.refresh_btn, self.clear_cache_btn,
-                       self.blendful_toggle]
+                       self.blendful_toggle, self.jetlink_btn]
     self._scroller.add_widgets(self.main_items)
 
   @property
@@ -210,14 +216,38 @@ class ModelsLayoutMici(NavScroller):
       device.set_override_interactive_timeout(None)
       self._was_downloading = False
 
+  def _jetlink_value(self) -> str:
+    idx = jetlink_adapter.get_link_mode_index()
+    if idx == 0:
+      return tr("off")
+    mode = jetlink_adapter.MODES[idx]
+    if reason := jetlink_adapter.reason():
+      return f"{mode} · {reason[:24].lower()}"
+    if (st := jetlink_adapter.status()) is not None:
+      return f"{mode} · {st.phase}"
+    return mode
+
+  def _cycle_jetlink(self):
+    modes = jetlink_adapter.PANEL_MODES
+    nxt = (jetlink_adapter.get_link_mode_index() + 1) % len(modes)
+    jetlink_adapter.set_link_mode_index(nxt)
+    self.jetlink_btn.set_value(self._jetlink_value())
+
   def show_event(self):
     super().show_event()
     self.blendful_toggle.refresh()
+    self.jetlink_btn.set_value(self._jetlink_value())
 
   def _update_state(self):
     super()._update_state()
 
     self.select_model_btn.set_enabled(ui_state.is_offroad())
+    self.jetlink_btn.set_enabled(ui_state.is_offroad())
+    if (now := time.monotonic()) - self._jetlink_status_time > 0.5:
+      self._jetlink_status_time = now
+      jv = self._jetlink_value()
+      if self.jetlink_btn.value != jv:
+        self.jetlink_btn.set_value(jv)
     self.cancel_download_btn.set_visible(False)
     self.current_model_info.current_model_header._shimmer = False
     self.current_model_info.info_header._shimmer = False
@@ -303,7 +333,7 @@ class ModelsLayoutMici(NavScroller):
       self.current_model_info.current_model_text.set_text(name_text)
       self.current_model_info.info_header.set_text(tr("progress") + self._download_progress)
       self.current_model_info.info_header._shimmer = True
-      progress_text = f"{progress/count:.2f}%"
+      progress_text = f"{progress / count if count else 0.0:.2f}%"
       if not verifying and not canceling:
         progress_text += f"  |  {speed / 1024 ** 2:.1f} MB/s" if speed > 0 else "  |  --.- MB/s"
       self.current_model_info.info_text.set_text(progress_text)
