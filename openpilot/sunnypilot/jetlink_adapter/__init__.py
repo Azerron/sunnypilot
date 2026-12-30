@@ -77,6 +77,8 @@ def read_file_param(key: str, directory: Path | str | None = None):
 def write_file_param(key: str, value, directory: Path | str | None = None) -> None:
   """Atomically write a file-backed JetLink param matching params.cc / FileParams format."""
   d = Path(directory) if directory is not None else _params_dir()
+  if not d.exists():
+    d.mkdir(parents=True, exist_ok=True)
   target = (d / key).resolve()
   target.parent.mkdir(parents=True, exist_ok=True)
 
