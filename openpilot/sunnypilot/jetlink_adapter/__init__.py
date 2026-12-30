@@ -23,20 +23,20 @@ PORT_MODES = ('usb', 'ios')
 
 _Keys = namedtuple('_Keys', 'link offroad progress spec big_model catalog charge_phone select fetch')
 KEYS = _Keys(
-  link='JetlinkLink',
+  link='../jetlink/JetlinkLink',
   offroad='IsOffroad',
-  progress='JetlinkProgress',
-  spec='JetlinkSpec',
+  progress='../jetlink/JetlinkProgress',
+  spec='../jetlink/JetlinkSpec',
   big_model='ModelManager_ActiveBundleChestnut',
   catalog='ModelManager_ModelsCache_Chestnut',
-  charge_phone='JetlinkChargePhone',
+  charge_phone='../jetlink/JetlinkChargePhone',
   select='ModelManager_DownloadRef',
-  fetch='JetlinkFetch',
+  fetch='../jetlink/JetlinkFetch',
 )
 
-_FILE_KEYS = frozenset({'JetlinkLink', 'JetlinkSpec', 'JetlinkProgress', 'JetlinkChargePhone', 'JetlinkFetch'})
-_JSON_FILE_KEYS = frozenset({'JetlinkSpec', 'JetlinkProgress', 'JetlinkFetch'})
-_CLEAR_ON_START_KEYS = ('JetlinkProgress', 'JetlinkFetch')
+_FILE_KEYS = frozenset({KEYS.link, KEYS.spec, KEYS.progress, KEYS.charge_phone, KEYS.fetch})
+_JSON_FILE_KEYS = frozenset({KEYS.spec, KEYS.progress, KEYS.fetch})
+_CLEAR_ON_START_KEYS = (KEYS.progress, KEYS.fetch)
 
 _AGNOS = os.path.isfile('/AGNOS')
 
@@ -53,8 +53,9 @@ def _params_dir() -> Path:
 def read_file_param(key: str, directory: Path | str | None = None):
   """Read a file-backed JetLink param, returning None when unset or unreadable."""
   d = Path(directory) if directory is not None else _params_dir()
+  target = (d / key).resolve()
   try:
-    raw = (d / key).read_bytes()
+    raw = target.read_bytes()
   except OSError:
     return None
 
@@ -76,7 +77,8 @@ def read_file_param(key: str, directory: Path | str | None = None):
 def write_file_param(key: str, value, directory: Path | str | None = None) -> None:
   """Atomically write a file-backed JetLink param matching params.cc / FileParams format."""
   d = Path(directory) if directory is not None else _params_dir()
-  d.mkdir(parents=True, exist_ok=True)
+  target = (d / key).resolve()
+  target.parent.mkdir(parents=True, exist_ok=True)
 
   if isinstance(value, bool):
     payload = b'1' if value else b'0'
@@ -89,7 +91,7 @@ def write_file_param(key: str, value, directory: Path | str | None = None) -> No
   else:
     payload = str(value).encode('utf-8')
 
-  fd, tmp_name = tempfile.mkstemp(prefix=f'.{key}.', dir=str(d))
+  fd, tmp_name = tempfile.mkstemp(prefix=f'.{target.name}.', dir=str(target.parent))
   try:
     try:
       view = memoryview(payload)
@@ -99,7 +101,7 @@ def write_file_param(key: str, value, directory: Path | str | None = None) -> No
       os.fsync(fd)
     finally:
       os.close(fd)
-    os.replace(tmp_name, d / key)
+    os.replace(tmp_name, target)
   except BaseException:
     try:
       os.unlink(tmp_name)
@@ -111,8 +113,9 @@ def write_file_param(key: str, value, directory: Path | str | None = None) -> No
 def remove_file_param(key: str, directory: Path | str | None = None) -> None:
   """Remove a file-backed JetLink param if present."""
   d = Path(directory) if directory is not None else _params_dir()
+  target = (d / key).resolve()
   try:
-    (d / key).unlink(missing_ok=True)
+    target.unlink(missing_ok=True)
   except OSError:
     pass
 

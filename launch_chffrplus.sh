@@ -80,7 +80,7 @@ function launch {
 
   # hardware specific init
   if [ -f /AGNOS ]; then
-    sudo -n bash "$DIR/jetlink_repo/jetlink/comma/jetlink-root.sh" boot /data/params/d/JetlinkLink &
+    sudo -n bash "$DIR/jetlink_repo/jetlink/comma/jetlink-root.sh" boot /data/params/jetlink/JetlinkLink &
     agnos_init
   fi
 

@@ -10,6 +10,7 @@ import time
 
 from openpilot.common.hardware.hw import Paths
 from openpilot.selfdrive.ui.ui_state import ui_state, ChestnutState
+from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.models.fetcher import get_cached_bundles
 from openpilot.sunnypilot.models.helpers import get_active_source, get_selected_bundle, resolve_bundle_by_ref
 from openpilot.sunnypilot.models.model_name import DEFAULT_BIG_MODEL, DEFAULT_MODEL
@@ -39,6 +40,9 @@ def bundles_for_source(source: str):
 
 
 def default_model(source: str) -> str:
+  if source == 'chestnut' and not ui_state.chestnut_present:
+    if (st := jetlink_adapter.status()) is not None and st.default_model:
+      return st.default_model
   return DEFAULT_BIG_MODEL if source == 'chestnut' else DEFAULT_MODEL
 
 

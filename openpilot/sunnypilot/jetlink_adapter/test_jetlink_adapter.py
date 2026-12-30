@@ -115,6 +115,31 @@ class TestJetlinkAdapter(unittest.TestCase):
     self.assertIsNone(op.get(op.keys.progress))
     self.assertIsNone(fp.raw(op.keys.progress))
 
+  def test_survives_params_dir_wipe(self):
+    # Simulate openpilot C++ Params::clearAll() deleting all regular files inside PARAMS_ROOT/d/
+    d_dir = Path(self.store.name) / 'd'
+    d_dir.mkdir(parents=True, exist_ok=True)
+    op = jetlink_adapter.adapter()
+    jetlink_adapter.set_link_mode_index(1)
+    op.put(op.keys.spec, {'sha256': 'deadbeef', 'display_name': 'Springbock Model'})
+    op.put(op.keys.charge_phone, True)
+    (d_dir / 'DummyUnrelatedParam').write_bytes(b'1')
+
+    for entry in d_dir.iterdir():
+      if entry.is_file():
+        entry.unlink()
+
+    fp = FileParams(d_dir)
+    settings = Settings(fp, op.keys)
+    self.assertEqual(jetlink_adapter.get_link_mode(), 'usb')
+    self.assertTrue(jetlink_adapter.link_on())
+    self.assertEqual(fp.get_int(op.keys.link), 1)
+    self.assertEqual(settings.mode(), 'usb')
+    self.assertTrue(settings.holds_port())
+    self.assertEqual(op.get(op.keys.spec), {'sha256': 'deadbeef', 'display_name': 'Springbock Model'})
+    self.assertTrue(op.get(op.keys.charge_phone))
+    self.assertTrue(settings.charge_phone())
+
   def test_engaged_checks_mads_and_carcontrol(self):
     op = jetlink_adapter.adapter()
     sm_off = FakeSubMaster(
